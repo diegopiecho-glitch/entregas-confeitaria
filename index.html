@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#D4547A">
+  <meta name="description" content="Sistema de controle de entregas para confeitaria">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Entregas">
+  <title>Minhas Entregas Confeitaria</title>
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+
+  <!-- Styles -->
+  <link rel="stylesheet" href="styles.css">
+
+  <!-- ─────────────────────────────────────────────────────────
+       FIREBASE CONFIGURAÇÃO
+       ─────────────────────────────────────────────────────────
+       Para usar banco de dados online, substitua os valores
+       abaixo com as suas credenciais do Firebase.
+       Veja CONFIGURAR.md para instruções completas.
+  ──────────────────────────────────────────────────────────── -->
+  <script>
+    window.FIREBASE_CONFIG = {
+      apiKey:            "AIzaSyCnhY_gzhifMJY1sMaMdVtmeWG0cfSyR_k",
+      authDomain:        "minha-confeitaria-f944e.firebaseapp.com",
+      projectId:         "minha-confeitaria-f944e",
+      storageBucket:     "minha-confeitaria-f944e.firebasestorage.app",
+      messagingSenderId: "767377014343",
+      appId:             "1:767377014343:web:8f6dafcdc93a6acd5b7b62"
+    };
+  </script>
+
+  <!-- Firebase SDK (carregado condicionalmente) -->
+  <script>
+    // Só carrega Firebase se estiver configurado
+    if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey !== 'YOUR_API_KEY') {
+      document.write('<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"><\/script>');
+      document.write('<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"><\/script>');
+    }
+  </script>
+
+  <!-- Tesseract.js para OCR -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Conteúdo carregado pelo app.js -->
+    <div class="splash">
+      <div class="splash-logo">🎂</div>
+      <p style="color:#6B7280;font-size:15px;margin-top:12px">Carregando...</p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

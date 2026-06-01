@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head><title>Gerar Ícones PWA</title></head>
+<body style="font-family:sans-serif;padding:24px;background:#fff8f0">
+  <h2>🎂 Gerador de Ícones PWA</h2>
+  <p>Clique nos botões abaixo para baixar os ícones necessários para o PWA.</p>
+  <p>Salve os arquivos na pasta <strong>icons/</strong> do aplicativo.</p>
+  <br>
+  <canvas id="c" style="border:1px solid #ccc;border-radius:8px"></canvas>
+  <br><br>
+  <button onclick="generate(192)" style="padding:12px 24px;background:#D4547A;color:white;border:none;border-radius:8px;font-size:16px;cursor:pointer;margin-right:10px">
+    ⬇️ Baixar icon-192.png
+  </button>
+  <button onclick="generate(512)" style="padding:12px 24px;background:#D4547A;color:white;border:none;border-radius:8px;font-size:16px;cursor:pointer">
+    ⬇️ Baixar icon-512.png
+  </button>
+
+  <script>
+    function generate(size) {
+      const canvas = document.getElementById('c');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+
+      // Background
+      const grad = ctx.createRadialGradient(size/2, size/2, 0, size/2, size/2, size/2);
+      grad.addColorStop(0, '#E8648A');
+      grad.addColorStop(1, '#C03060');
+      ctx.fillStyle = grad;
+      const r = size * 0.16;
+      ctx.beginPath();
+      ctx.moveTo(r, 0);
+      ctx.lineTo(size - r, 0);
+      ctx.quadraticCurveTo(size, 0, size, r);
+      ctx.lineTo(size, size - r);
+      ctx.quadraticCurveTo(size, size, size - r, size);
+      ctx.lineTo(r, size);
+      ctx.quadraticCurveTo(0, size, 0, size - r);
+      ctx.lineTo(0, r);
+      ctx.quadraticCurveTo(0, 0, r, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Emoji
+      ctx.font = `${size * 0.55}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🎂', size / 2, size / 2 + size * 0.04);
+
+      const link = document.createElement('a');
+      link.download = `icon-${size}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    }
+    generate(192);
+  </script>
+</body>
+</html>

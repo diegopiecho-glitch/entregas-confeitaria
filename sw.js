@@ -1,4 +1,4 @@
-const CACHE_NAME = 'entregas-v1';
+const CACHE_NAME = 'entregas-v2';
 const ASSETS = [
   './index.html',
   './styles.css',

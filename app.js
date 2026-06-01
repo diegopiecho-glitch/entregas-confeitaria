@@ -59,8 +59,6 @@ const App = {
     if (!this.db) return;
     if (this.unsubscribe) this.unsubscribe();
     this.unsubscribe = this.db.collection('entregas')
-      .orderBy('deliveryDate')
-      .orderBy('deliveryTime')
       .onSnapshot(snap => {
         this.deliveries = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         if (this.view === 'list') this.renderListContent();
@@ -315,44 +313,130 @@ const App = {
     reader.readAsDataURL(file);
   },
 
-  // ─── OCR ──────────────────────────────────────────────────
-  runOCR() {
-    if (typeof Tesseract === 'undefined') {
-      this.toast('Tesseract.js não carregado. Verifique a conexão.', 'error');
+  // ─── OCR via Gemini Vision ────────────────────────────────
+  async runOCR() {
+    if (!window.GEMINI_API_KEY) {
+      this.toast('Chave Gemini não configurada.', 'error');
       return;
     }
-    const app = document.getElementById('app');
-    app.innerHTML = `
-      <div class="topbar"><h1>Lendo Imagem...</h1></div>
+
+    document.getElementById('app').innerHTML = `
+      <div class="topbar"><h1>Lendo com IA...</h1></div>
       <div class="main-content">
         <div class="ocr-loading">
-          <div class="ocr-spinner">⚙️</div>
-          <p style="font-size:16px;font-weight:700;color:var(--primary)">Reconhecendo texto...</p>
-          <div class="ocr-progress-bar"><div class="ocr-progress-fill" id="ocr-bar" style="width:0%"></div></div>
-          <div class="ocr-status" id="ocr-status">Inicializando...</div>
+          <div class="ocr-spinner">🤖</div>
+          <p style="font-size:16px;font-weight:700;color:var(--primary)">Gemini está lendo o pedido...</p>
+          <div class="ocr-status">Aguarde alguns segundos</div>
         </div>
       </div>`;
 
-    Tesseract.recognize(this._imageData, 'por', {
-      logger: m => {
-        if (m.status === 'recognizing text') {
-          const pct = Math.round(m.progress * 100);
-          const bar = document.getElementById('ocr-bar');
-          const status = document.getElementById('ocr-status');
-          if (bar) bar.style.width = pct + '%';
-          if (status) status.textContent = `Processando: ${pct}%`;
+    try {
+      const base64   = this._imageData.split(',')[1];
+      const mimeType = this._imageData.match(/data:([^;]+);/)?.[1] || 'image/jpeg';
+      const ano      = new Date().getFullYear();
+
+      const prompt = `Você é um assistente especializado em leitura de formulários de pedidos de entrega de confeitaria.
+
+Analise esta imagem. Os LABELS estão impressos em preto (Nome:, Fone:, ENTREGAR:, Data:, Horário:). Os VALORES estão escritos à mão em caneta azul.
+
+Extraia SOMENTE os valores manuscritos dos campos abaixo:
+- clientName: valor manuscrito ao lado do label "Nome:"
+- address: valor manuscrito ao lado de "ENTREGAR:" (pode ter 2 linhas — junte tudo em uma string)
+- phone: valor manuscrito ao lado de "Fone:" (somente dígitos)
+- deliveryDate: valor do campo "Data:" no formato YYYY-MM-DD. Se o ano não aparecer na imagem, use ${ano}
+- deliveryTime: valor do campo "Horário:" no formato HH:MM (24h)
+- observations: observações se houver, caso contrário string vazia
+
+Atenção para abreviações de cidades no endereço — expanda automaticamente:
+- "NH" → "Novo Hamburgo"
+- "SAP" → "Sapiranga"
+- "2 IRMÃOS" ou "2 IRMAOS" ou "2 Irmãos" → "Dois Irmãos"
+
+Retorne APENAS um objeto JSON válido e nada mais. Sem markdown, sem explicações.
+Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha, n°50, Sapiranga","phone":"91766230","deliveryDate":"${ano}-05-30","deliveryTime":"15:00","observations":""}`;
+
+      const payload = JSON.stringify({
+        contents: [{ parts: [
+          { text: prompt },
+          { inline_data: { mime_type: mimeType, data: base64 } }
+        ]}],
+        generationConfig: { temperature: 0, maxOutputTokens: 1024 }
+      });
+
+      const MAX_TENTATIVAS = 4;
+      let res, json;
+
+      for (let tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
+        const statusEl = document.querySelector('.ocr-status');
+        if (statusEl) statusEl.textContent = tentativa === 1 ? 'Aguarde alguns segundos...' : `Tentativa ${tentativa} de ${MAX_TENTATIVAS}...`;
+
+        res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${window.GEMINI_API_KEY}`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload }
+        );
+        json = await res.json();
+
+        if (res.ok) break;
+
+        const msg = json.error?.message || '';
+        const isBusy = msg.includes('demand') || msg.includes('overloaded') || msg.includes('retry') || msg.includes('503');
+
+        if (!isBusy || tentativa === MAX_TENTATIVAS) {
+          throw new Error(isBusy ? 'Gemini sobrecarregado. Tente novamente em alguns minutos.' : msg);
         }
+
+        // Espera crescente: 3s, 5s, 8s
+        const espera = [3000, 5000, 8000][tentativa - 1] || 8000;
+        if (statusEl) statusEl.textContent = `Aguardando ${espera/1000}s antes de tentar novamente...`;
+        await new Promise(r => setTimeout(r, espera));
       }
-    }).then(result => {
-      const extracted = this.parseOCRText(result.data.text);
+
+      if (!res.ok) throw new Error(json.error?.message || 'Erro na API Gemini');
+
+      // Gemini 2.5 retorna partes de "thinking" (thought:true) + resposta final
+      // Filtra apenas as partes de resposta (não-thinking)
+      const parts = json.candidates[0].content.parts || [];
+      const responseParts = parts.filter(p => !p.thought);
+      const allText = responseParts.map(p => p.text || '').join('\n');
+      console.log('[Gemini] Resposta final:', allText);
+
+      // Extrai o objeto JSON completo (greedy: do primeiro { até o último })
+      const jsonMatch = allText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        // Mostra o que o Gemini retornou para diagnóstico
+        document.getElementById('app').innerHTML = `
+          <div class="topbar"><button class="topbar-back" onclick="App.navigateTo('upload')">←</button><h1>Nova Entrega</h1></div>
+          <div class="main-content">
+            <div class="setup-banner">
+              <strong>⚠️ Gemini não retornou JSON</strong>
+              <p style="margin-top:8px;font-size:12px;word-break:break-all">${App.esc(allText.slice(0,300))}</p>
+            </div>
+            <button class="btn btn-primary btn-block" onclick="App.runOCR()">🔄 Tentar novamente</button>
+            <br>
+            <button class="btn btn-ghost btn-block" onclick="App.skipOCR()">✏️ Preencher manualmente</button>
+          </div>`;
+        return;
+      }
+      const extracted = JSON.parse(jsonMatch[0]);
+
+      // Normaliza abreviações de cidade no endereço
+      if (extracted.address) {
+        extracted.address = extracted.address
+          .replace(/\bNH\b/g, 'Novo Hamburgo')
+          .replace(/\bSAP\b/gi, 'Sapiranga')
+          .replace(/\b2\s*IRMA[ÃO]S?\b/gi, 'Dois Irmãos')
+          .replace(/\bDois\s+Irmaos\b/gi, 'Dois Irmãos');
+      }
+
       this.currentDelivery = { ...extracted, status: 'pending' };
       this.navigateTo('form');
-    }).catch(err => {
-      console.error(err);
-      this.toast('Erro ao ler imagem. Preencha manualmente.', 'error');
+
+    } catch (e) {
+      console.error('Gemini OCR error:', e);
+      this.toast('Erro ao ler imagem: ' + e.message, 'error');
       this.currentDelivery = { status: 'pending' };
       this.navigateTo('form');
-    });
+    }
   },
 
   skipOCR() {
@@ -364,72 +448,96 @@ const App = {
     const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
     const data = {};
     const currentYear = new Date().getFullYear();
+    this._ocrRawText = text;
+    console.log('[OCR] Texto bruto:\n', text);
 
-    // ── NOME: lê o valor após o label "Nome:" ──
-    const nomeMatch = text.match(/Nome\s*[:=]\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s]{1,38}?)(?=\s{2,}|\t|Dia\s|Hor[aá]|Data|Fone|\n|$)/i);
-    if (nomeMatch) {
-      data.clientName = nomeMatch[1].trim().replace(/\s+/g, ' ');
+    const findLine = (pat) => lines.find(l => pat.test(l));
+    const findIdx  = (pat) => lines.findIndex(l => pat.test(l));
+
+    // ── NOME: linha que contém o label "nome" (impresso) ──
+    const nomeLine = findLine(/\bnome\b/i);
+    if (nomeLine) {
+      let name = nomeLine.replace(/.*\bnome\b\s*[:=]?\s*/i, '');
+      // Para antes do próximo campo na mesma linha
+      name = name.split(/\bFone\b|\bDia\b|\bData\b|\bHor/i)[0];
+      name = name.replace(/[^a-zA-ZÀ-ɏ\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (name.length > 1) data.clientName = name;
     }
 
-    // ── FONE: lê o valor após o label "Fone:" ──
-    const foneMatch = text.match(/Fone\s*[:=]?\s*([\d\s\-\(\)\.]{6,18})/i);
-    if (foneMatch) {
-      data.phone = foneMatch[1].replace(/\D/g, '');
-    } else {
-      const fallbackPhone = text.match(/(\(?\d{2}\)?\s?\d{4,5}[-\s]?\d{4})/);
-      if (fallbackPhone) data.phone = fallbackPhone[1].replace(/\s/g, '');
+    // ── FONE: linha com label "Fone" — extrai todos os dígitos após o label ──
+    const foneLine = findLine(/\bFone\b/i);
+    if (foneLine) {
+      const afterFone = foneLine.replace(/.*\bFone\b\s*[:=]?\s*/i, '');
+      const digits = (afterFone.match(/\d+/g) || []).join('');
+      if (digits.length >= 5) data.phone = digits;
     }
 
-    // ── DATA: lê o valor após "Data:" e assume ano atual se ausente ──
-    // Aceita formatos: 30/5/, 30/05/, 30/5/2024, 30.05, e OCR com separadores colados
-    const dataMatch = text.match(/Data\s*[:\s=]?\s*(\d{1,2})\s*[\/\.\-\\|]\s*(\d{1,2})\s*[\/\.\-\\|]?\s*(\d{0,4})/i);
-    if (dataMatch) {
-      const day   = dataMatch[1].padStart(2, '0');
-      const month = dataMatch[2].padStart(2, '0');
-      const year  = (dataMatch[3] && dataMatch[3].length === 4) ? dataMatch[3] : String(currentYear);
-      data.deliveryDate = `${year}-${month}-${day}`;
-    } else {
-      // Fallback: OCR colou os dígitos sem separador, ex: "Data:305/"
-      const altDate = text.match(/Data\s*[:\s=]?\s*(\d{2})(\d{1,2})[\/\s]*/i);
-      if (altDate) {
-        data.deliveryDate = `${currentYear}-${altDate[2].padStart(2,'0')}-${altDate[1]}`;
+    // ── HORÁRIO: linha com "Horário" — extrai dígitos antes de "Data" ──
+    const horLine = findLine(/Hor[aá]rio/i);
+    if (horLine) {
+      const beforeData = horLine.replace(/.*Hor[aá]rio\s*[:=]?\s*/i, '').split(/\bData\b/i)[0];
+      const hm = beforeData.match(/(\d{1,2})\s*[:h]?\s*(\d{2})/i);
+      if (hm) {
+        data.deliveryTime = `${hm[1].padStart(2, '0')}:${hm[2]}`;
+      } else {
+        // OCR colou tudo: extrai primeiros 4 dígitos como HHMM
+        const digits = (beforeData.match(/\d+/g) || []).join('');
+        if (digits.length >= 4) {
+          data.deliveryTime = `${digits.slice(0,2)}:${digits.slice(2,4)}`;
+        }
       }
     }
 
-    // ── HORÁRIO: lê o valor após "Horário:" ──
-    const horMatch = text.match(/Hor[aá]rio\s*[:=]?\s*(\d{1,2})\s*[:hH]\s*(\d{2})/i);
-    if (horMatch) {
-      data.deliveryTime = `${horMatch[1].padStart(2, '0')}:${horMatch[2]}`;
-    } else {
-      // OCR pode ler "1500" sem os dois-pontos
-      const horMatch2 = text.match(/Hor[aá]rio\s*[:=]?\s*(\d{2})(\d{2})/i);
-      if (horMatch2) data.deliveryTime = `${horMatch2[1]}:${horMatch2[2]}`;
+    // ── DATA: na mesma linha de Horário ou linha própria ──
+    const dataLine = findLine(/\bData\b/i) || horLine;
+    if (dataLine) {
+      const afterData = dataLine.replace(/.*\bData\b\s*[:=]?\s*/i, '');
+      const groups = afterData.match(/\d+/g) || [];
+      if (groups.length >= 2) {
+        const day   = groups[0].slice(0, 2).padStart(2, '0');
+        const month = groups[1].slice(0, 2).padStart(2, '0');
+        const d = parseInt(day), m = parseInt(month);
+        if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
+          data.deliveryDate = `${currentYear}-${month}-${day}`;
+        }
+      }
     }
 
-    // ── ENDEREÇO: lê o valor após "ENTREGAR:" podendo ter múltiplas linhas ──
-    const entregarIdx = lines.findIndex(l => /ENTREGAR/i.test(l));
-    if (entregarIdx >= 0) {
-      const addrParts = [];
-
-      // Texto na mesma linha após "ENTREGAR:"
-      const sameLine = lines[entregarIdx].replace(/^.*?ENTREGAR\s*[:=]\s*/i, '').trim();
-      if (sameLine.length > 2) addrParts.push(sameLine);
-
-      // Linhas seguintes que continuam o endereço
-      for (let i = entregarIdx + 1; i < Math.min(entregarIdx + 5, lines.length); i++) {
+    // ── ENDEREÇO: tenta "ENTREGAR" → fallback "DINHEIRO" → fallback "Cidade" ──
+    const buildAddr = (startIdx, skipFirst) => {
+      const parts = [];
+      if (!skipFirst) {
+        const same = lines[startIdx].replace(/^.*?(ENTREGAR|DINHEIRO)\s*[:=]?\s*/i, '').trim();
+        if (same.length > 2 && !/DINHEIRO|CARTAO|CARTÃO/i.test(same)) parts.push(same);
+      }
+      for (let i = startIdx + 1; i < Math.min(startIdx + 5, lines.length); i++) {
         const l = lines[i];
-        // Para ao encontrar outro campo ou valor de preço
-        if (/^(CART[AÃ]O|DINHEIRO|Nome\s*:|Fone\s*:|Data\s*:|Hor[aá]|Status|P[\.\s]+Carne|Recheio|R\$)/i.test(l)) break;
+        if (/^(CART[AÃ]O|DINHEIRO|Nome|Fone|Data|Hor[aá])/i.test(l)) break;
         if (/^\d{1,3}[,\.]\d{2}$/.test(l)) break;
-        if (l.length > 2) addrParts.push(l);
+        if (l.length > 2) parts.push(l.replace(/[=\-\+\*]+\s*$/, '').trim());
       }
+      return parts.length ? parts.join(', ') : null;
+    };
 
-      if (addrParts.length) data.address = addrParts.join(', ');
+    const entIdx = findIdx(/ENTREGAR/i);
+    if (entIdx >= 0) {
+      data.address = buildAddr(entIdx, false);
+    }
+
+    if (!data.address) {
+      const dinIdx = findIdx(/DINHEIRO/i);
+      if (dinIdx >= 0) data.address = buildAddr(dinIdx, false);
+    }
+
+    if (!data.address) {
+      // Última chance: linha com "Cidade" ou conteúdo de rua
+      const cidLine = findLine(/Cidade|R\.\s|Rua\s|Av\.\s/i);
+      if (cidLine) data.address = cidLine.replace(/[=\-\+\*]+/g, '').trim();
     }
 
     // ── OBSERVAÇÕES ──
-    const obsMatch = text.match(/Obs[:\s](.+)/i);
-    if (obsMatch) data.observations = obsMatch[1].trim();
+    const obsM = text.match(/Obs[:\s](.+)/i);
+    if (obsM) data.observations = obsM[1].trim();
 
     return data;
   },
@@ -446,6 +554,11 @@ const App = {
       <div class="main-content">
         ${!isEdit && this._imageData ? `<img src="${this._imageData}" class="upload-preview" style="max-height:180px">` : ''}
         ${!isEdit && this._imageData ? '<p style="font-size:13px;color:var(--text-muted);text-align:center;margin-bottom:16px">Verifique e corrija os dados extraídos abaixo</p>' : ''}
+        ${!isEdit && this._ocrRawText ? `
+          <details style="margin-bottom:16px;background:#f3f4f6;border-radius:8px;padding:10px;">
+            <summary style="font-size:12px;color:#6B7280;cursor:pointer;font-weight:600;">🔍 Ver texto lido pelo OCR (para diagnóstico)</summary>
+            <pre style="font-size:11px;color:#374151;margin-top:8px;white-space:pre-wrap;word-break:break-word;">${this.esc(this._ocrRawText)}</pre>
+          </details>` : ''}
 
         <div class="form-group">
           <label class="form-label">👤 Nome do Cliente *</label>

@@ -313,10 +313,10 @@ const App = {
     reader.readAsDataURL(file);
   },
 
-  // ─── OCR via Gemini Vision ────────────────────────────────
+  // ─── OCR via Groq Vision ─────────────────────────────────
   async runOCR() {
-    if (!window.GEMINI_API_KEY) {
-      this.toast('Chave Gemini não configurada.', 'error');
+    if (!window.GROQ_API_KEY) {
+      this.toast('Chave Groq não configurada.', 'error');
       return;
     }
 
@@ -325,16 +325,13 @@ const App = {
       <div class="main-content">
         <div class="ocr-loading">
           <div class="ocr-spinner">🤖</div>
-          <p style="font-size:16px;font-weight:700;color:var(--primary)">Gemini está lendo o pedido...</p>
+          <p style="font-size:16px;font-weight:700;color:var(--primary)">IA está lendo o pedido...</p>
           <div class="ocr-status">Aguarde alguns segundos</div>
         </div>
       </div>`;
 
     try {
-      const base64   = this._imageData.split(',')[1];
-      const mimeType = this._imageData.match(/data:([^;]+);/)?.[1] || 'image/jpeg';
-      const ano      = new Date().getFullYear();
-
+      const ano = new Date().getFullYear();
       const prompt = `Você é um assistente especializado em leitura de formulários de pedidos de entrega de confeitaria.
 
 Analise esta imagem. Os LABELS estão impressos em preto (Nome:, Fone:, ENTREGAR:, Data:, Horário:). Os VALORES estão escritos à mão em caneta azul.
@@ -350,83 +347,42 @@ Extraia SOMENTE os valores manuscritos dos campos abaixo:
 Atenção para abreviações de cidades no endereço — expanda automaticamente:
 - "NH" → "Novo Hamburgo"
 - "SAP" → "Sapiranga"
-- "2 IRMÃOS" ou "2 IRMAOS" ou "2 Irmãos" → "Dois Irmãos"
+- "2 IRMÃOS" ou "2 IRMAOS" → "Dois Irmãos"
 
 Retorne APENAS um objeto JSON válido e nada mais. Sem markdown, sem explicações.
 Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha, n°50, Sapiranga","phone":"91766230","deliveryDate":"${ano}-05-30","deliveryTime":"15:00","observations":""}`;
 
-      const payload = JSON.stringify({
-        contents: [{ parts: [
-          { text: prompt },
-          { inline_data: { mime_type: mimeType, data: base64 } }
-        ]}],
-        generationConfig: { temperature: 0, maxOutputTokens: 1024 }
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${window.GROQ_API_KEY}`
+        },
+        body: JSON.stringify({
+          model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: this._imageData } }
+            ]
+          }],
+          max_tokens: 1024,
+          temperature: 0
+        })
       });
 
-      const MAX_TENTATIVAS = 4;
-      let res, json;
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error?.message || 'Erro na API Groq');
 
-      for (let tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
-        const statusEl = document.querySelector('.ocr-status');
-        if (statusEl) statusEl.textContent = tentativa === 1 ? 'Aguarde alguns segundos...' : `Tentativa ${tentativa} de ${MAX_TENTATIVAS}...`;
+      const raw = json.choices[0].message.content;
+      console.log('[Groq] Resposta:', raw);
 
-        res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': window.GEMINI_API_KEY
-            },
-            body: payload
-          }
-        );
-        json = await res.json();
-
-        if (res.ok) break;
-
-        const msg = json.error?.message || '';
-        const isBusy = msg.includes('demand') || msg.includes('overloaded') || msg.includes('retry') || msg.includes('503');
-
-        if (!isBusy || tentativa === MAX_TENTATIVAS) {
-          throw new Error(isBusy ? 'Gemini sobrecarregado. Tente novamente em alguns minutos.' : msg);
-        }
-
-        // Espera crescente: 3s, 5s, 8s
-        const espera = [3000, 5000, 8000][tentativa - 1] || 8000;
-        if (statusEl) statusEl.textContent = `Aguardando ${espera/1000}s antes de tentar novamente...`;
-        await new Promise(r => setTimeout(r, espera));
-      }
-
-      if (!res.ok) throw new Error(json.error?.message || 'Erro na API Gemini');
-
-      // Gemini 2.5 retorna partes de "thinking" (thought:true) + resposta final
-      // Filtra apenas as partes de resposta (não-thinking)
-      const parts = json.candidates[0].content.parts || [];
-      const responseParts = parts.filter(p => !p.thought);
-      const allText = responseParts.map(p => p.text || '').join('\n');
-      console.log('[Gemini] Resposta final:', allText);
-
-      // Extrai o objeto JSON completo (greedy: do primeiro { até o último })
-      const jsonMatch = allText.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        // Mostra o que o Gemini retornou para diagnóstico
-        document.getElementById('app').innerHTML = `
-          <div class="topbar"><button class="topbar-back" onclick="App.navigateTo('upload')">←</button><h1>Nova Entrega</h1></div>
-          <div class="main-content">
-            <div class="setup-banner">
-              <strong>⚠️ Gemini não retornou JSON</strong>
-              <p style="margin-top:8px;font-size:12px;word-break:break-all">${App.esc(allText.slice(0,300))}</p>
-            </div>
-            <button class="btn btn-primary btn-block" onclick="App.runOCR()">🔄 Tentar novamente</button>
-            <br>
-            <button class="btn btn-ghost btn-block" onclick="App.skipOCR()">✏️ Preencher manualmente</button>
-          </div>`;
-        return;
-      }
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) throw new Error('IA não retornou dados estruturados');
       const extracted = JSON.parse(jsonMatch[0]);
 
-      // Normaliza abreviações de cidade no endereço
+      // Normaliza abreviações de cidade
       if (extracted.address) {
         extracted.address = extracted.address
           .replace(/\bNH\b/g, 'Novo Hamburgo')
@@ -439,7 +395,7 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
       this.navigateTo('form');
 
     } catch (e) {
-      console.error('Gemini OCR error:', e);
+      console.error('Groq OCR error:', e);
       this.toast('Erro ao ler imagem: ' + e.message, 'error');
       this.currentDelivery = { status: 'pending' };
       this.navigateTo('form');

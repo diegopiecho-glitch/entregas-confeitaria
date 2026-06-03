@@ -275,6 +275,14 @@ body {
 .setup-banner strong { color: #92400E; }
 .setup-banner p { color: #78350F; margin-top: 4px; }
 
+/* ===== TABELA DE VALORES ===== */
+.tabela-row {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--surface); border-radius: var(--radius-sm);
+  padding: 10px 12px; box-shadow: var(--shadow);
+}
+.tabela-row .form-input { margin-bottom: 0; }
+
 /* ===== FAB ===== */
 .fab {
   position: fixed; bottom: 80px; right: 20px; width: 60px; height: 60px;

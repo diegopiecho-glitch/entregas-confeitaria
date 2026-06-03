@@ -2,12 +2,27 @@
 // MINHAS ENTREGAS CONFEITARIA — App Principal
 // ============================================================
 
+const DEFAULT_VALORES = {
+  'Sapiranga':      20,
+  'Dois Irmãos':    50,
+  'Ivoti':          75,
+  'Parobé':         75,
+  'São Leopoldo':   75,
+  'Morro Reuter':   75,
+  'Nova Hartz':     60,
+  'Novo Hamburgo':  60,
+  'Estância Velha': 60,
+  'Campo Bom':      45,
+  'Araricá':        45
+};
+
 const App = {
   db: null,
-  role: null, // 'owner' | 'driver'
+  role: null,
   view: 'splash',
   deliveries: [],
   currentDelivery: null,
+  cidadesValores: { ...DEFAULT_VALORES },
   filterStatus: 'all',
   filterDate: '',
   filterSearch: '',
@@ -48,6 +63,7 @@ const App = {
       }
       this.db = firebase.firestore();
       this.subscribeDeliveries();
+      this.loadTabelaValores();
     } catch (e) {
       console.error('Firebase error:', e);
       this.db = null;
@@ -72,11 +88,37 @@ const App = {
     try {
       this.deliveries = JSON.parse(localStorage.getItem('mec_deliveries') || '[]');
     } catch { this.deliveries = []; }
+    try {
+      const t = localStorage.getItem('mec_tabela_valores');
+      if (t) this.cidadesValores = JSON.parse(t);
+    } catch {}
     if (this.view === 'list') this.renderListContent();
   },
 
   saveToLocal() {
     localStorage.setItem('mec_deliveries', JSON.stringify(this.deliveries));
+  },
+
+  async loadTabelaValores() {
+    if (this.db) {
+      try {
+        const doc = await this.db.collection('config').doc('tabela_valores').get();
+        if (doc.exists) this.cidadesValores = doc.data();
+      } catch (e) { console.warn('Tabela não carregada do Firebase:', e); }
+    } else {
+      try {
+        const t = localStorage.getItem('mec_tabela_valores');
+        if (t) this.cidadesValores = JSON.parse(t);
+      } catch {}
+    }
+  },
+
+  async saveTabelaValores() {
+    if (this.db) {
+      await this.db.collection('config').doc('tabela_valores').set(this.cidadesValores);
+    } else {
+      localStorage.setItem('mec_tabela_valores', JSON.stringify(this.cidadesValores));
+    }
   },
 
   // ─── NAVIGATION ───────────────────────────────────────────
@@ -95,6 +137,7 @@ const App = {
       case 'upload': app.innerHTML = this.tmplUpload(); this.bindUpload(); break;
       case 'form':   app.innerHTML = this.tmplForm();   break;
       case 'detail': app.innerHTML = this.tmplDetail(); break;
+      case 'tabela': app.innerHTML = this.tmplTabela(); break;
     }
   },
 
@@ -192,6 +235,31 @@ const App = {
       return da.localeCompare(db2);
     });
 
+    // ── Totalizador ──
+    const totalValor = list.reduce((sum, d) => {
+      const v = d.deliveryValue !== undefined ? Number(d.deliveryValue) : this.getValorEntrega(d.address);
+      return sum + (v || 0);
+    }, 0);
+    const porStatus = { pending: 0, en_route: 0, delivered: 0, cancelled: 0 };
+    list.forEach(d => { if (porStatus[d.status] !== undefined) porStatus[d.status]++; });
+
+    const totHtml = `
+      <div style="background:var(--primary);color:white;border-radius:var(--radius);padding:16px;margin-bottom:16px;box-shadow:var(--shadow);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span style="font-size:13px;opacity:0.85;font-weight:600;text-transform:uppercase;letter-spacing:0.5px">Total das entregas listadas</span>
+          <span style="font-size:13px;opacity:0.85;">${list.length} entrega${list.length !== 1 ? 's' : ''}</span>
+        </div>
+        <div style="font-size:28px;font-weight:800;letter-spacing:-0.5px;">
+          R$ ${totalValor.toFixed(2).replace('.', ',')}
+        </div>
+        <div style="display:flex;gap:12px;margin-top:10px;flex-wrap:wrap;">
+          ${porStatus.pending   ? `<span style="font-size:12px;background:rgba(255,255,255,0.2);padding:3px 8px;border-radius:12px;">⏳ ${porStatus.pending} pendente${porStatus.pending!==1?'s':''}</span>` : ''}
+          ${porStatus.en_route  ? `<span style="font-size:12px;background:rgba(255,255,255,0.2);padding:3px 8px;border-radius:12px;">🛵 ${porStatus.en_route} em rota</span>` : ''}
+          ${porStatus.delivered ? `<span style="font-size:12px;background:rgba(255,255,255,0.2);padding:3px 8px;border-radius:12px;">✅ ${porStatus.delivered} entregue${porStatus.delivered!==1?'s':''}</span>` : ''}
+          ${porStatus.cancelled ? `<span style="font-size:12px;background:rgba(255,255,255,0.2);padding:3px 8px;border-radius:12px;">❌ ${porStatus.cancelled} cancelada${porStatus.cancelled!==1?'s':''}</span>` : ''}
+        </div>
+      </div>`;
+
     if (!list.length) {
       el.innerHTML = `
         <div class="empty-state">
@@ -203,7 +271,7 @@ const App = {
     }
 
     let lastDate = '';
-    let html = `<div class="section-header"><span class="section-title">Entregas</span><span class="section-count">${list.length}</span></div>`;
+    let html = totHtml + `<div class="section-header"><span class="section-title">Entregas</span><span class="section-count">${list.length}</span></div>`;
 
     list.forEach(d => {
       if (d.deliveryDate && d.deliveryDate !== lastDate) {
@@ -227,7 +295,10 @@ const App = {
         <div class="card-address">📍 ${this.esc(d.address || 'Endereço não informado')}</div>
         <div class="card-footer">
           <span class="card-phone">📱 ${this.esc(d.phone || '—')}</span>
-          <span class="card-time">🕐 ${d.deliveryTime || '--:--'}</span>
+          <span style="display:flex;align-items:center;gap:6px;">
+            ${this.fmtValorCard(d)}
+            <span class="card-time">🕐 ${d.deliveryTime || '--:--'}</span>
+          </span>
         </div>
       </div>`;
   },
@@ -550,6 +621,13 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
           <textarea class="form-textarea" id="f-obs" placeholder="Ex: Bolo frágil, ligar antes de entregar...">${this.esc(d.observations||'')}</textarea>
         </div>
         <div class="form-group">
+          <label class="form-label">💰 Valor da Entrega (R$)</label>
+          <input class="form-input" id="f-valor" type="number" min="0" step="0.01"
+            placeholder="0,00"
+            value="${d.deliveryValue !== undefined ? d.deliveryValue : this.getValorEntrega(d.address||'')}">
+          <p style="font-size:12px;color:var(--text-muted);margin-top:4px">Preenchido automaticamente pela cidade. Altere se necessário.</p>
+        </div>
+        <div class="form-group">
           <label class="form-label">Status</label>
           <select class="form-select" id="f-status">
             <option value="pending" ${d.status==='pending'?'selected':''}>⏳ Pendente</option>
@@ -584,6 +662,15 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
       updatedAt: new Date().toISOString()
     };
 
+    // Valor da entrega: usa o campo editado ou calcula pela cidade
+    const valorInput = document.getElementById('f-valor');
+    delivery.deliveryValue = valorInput ? (parseFloat(valorInput.value) || 0) : this.getValorEntrega(delivery.address);
+
+    // Comprime e salva a foto se houver (nova entrega)
+    if (this._imageData && !this.currentDelivery?.id) {
+      delivery.imageData = await this.compressImage(this._imageData, 800, 0.65);
+    }
+
     this.showLoading(true);
 
     try {
@@ -615,6 +702,44 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
     } finally {
       this.showLoading(false);
     }
+  },
+
+  fmtValorCard(d) {
+    const v = d.deliveryValue !== undefined ? Number(d.deliveryValue) : this.getValorEntrega(d.address);
+    if (v > 0) return '<span style="font-size:13px;font-weight:700;color:var(--primary)">R$ ' + v.toFixed(2).replace('.', ',') + '</span>';
+    return '';
+  },
+
+  fmtValor(d) {
+    const v = d.deliveryValue !== undefined ? Number(d.deliveryValue) : this.getValorEntrega(d.address);
+    if (v > 0) return 'R$ ' + v.toFixed(2).replace('.', ',');
+    return '<span style="color:var(--text-muted);font-size:15px;font-weight:500">Cidade não cadastrada</span>';
+  },
+
+  getValorEntrega(address) {
+    if (!address) return 0;
+    const normalize = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+    const addrNorm = normalize(address);
+    for (const [cidade, valor] of Object.entries(this.cidadesValores)) {
+      if (addrNorm.includes(normalize(cidade))) return Number(valor);
+    }
+    return 0;
+  },
+
+  compressImage(dataUrl, maxWidth = 800, quality = 0.65) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        let w = img.width, h = img.height;
+        if (w > maxWidth) { h = Math.round(h * maxWidth / w); w = maxWidth; }
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
   },
 
   async deleteDelivery(id) {
@@ -655,6 +780,7 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
         ${isOwner ? `<button class="topbar-action" onclick="App.editDelivery()">Editar</button>` : ''}
       </div>
       <div class="main-content">
+        ${d.imageData ? `<img src="${d.imageData}" style="width:100%;border-radius:14px;max-height:220px;object-fit:cover;margin-bottom:16px;box-shadow:0 2px 12px rgba(212,84,122,0.12)">` : ''}
         <div class="detail-card" style="margin-bottom:20px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
             <span style="font-size:20px;font-weight:800;color:var(--text)">${this.esc(d.clientName || 'Sem nome')}</span>
@@ -685,6 +811,15 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
             <div class="detail-content">
               <div class="detail-label">Data e Horário</div>
               <div class="detail-value">${this.formatDateLabel(d.deliveryDate)} ${d.deliveryTime ? '• ' + d.deliveryTime : ''}</div>
+            </div>
+          </div>
+          <div class="detail-row">
+            <div class="detail-icon">💰</div>
+            <div class="detail-content">
+              <div class="detail-label">Valor da Entrega</div>
+              <div class="detail-value" style="font-size:18px;font-weight:800;color:var(--primary)">
+                ${this.fmtValor(d)}
+              </div>
             </div>
           </div>
           ${d.observations ? `
@@ -725,7 +860,6 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
     try {
       if (this.db) {
         await this.db.collection('entregas').doc(id).update({ status, updatedAt: new Date().toISOString() });
-        // Reload current delivery
         const doc = await this.db.collection('entregas').doc(id).get();
         if (doc.exists) this.currentDelivery = { id: doc.id, ...doc.data() };
       } else {
@@ -741,6 +875,164 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
       this.navigateTo('detail');
     } catch (e) {
       this.toast('Erro ao atualizar status', 'error');
+      return;
+    } finally {
+      this.showLoading(false);
+    }
+
+    // Popups de WhatsApp para Em Rota e Entregue
+    if (status === 'en_route' || status === 'delivered') {
+      const d = this.currentDelivery;
+
+      // Formata data DD/MM/YYYY
+      let dataFmt = '';
+      if (d.deliveryDate) {
+        const [y, m, dia] = d.deliveryDate.split('-');
+        dataFmt = `${dia}/${m}/${y}`;
+      }
+
+      const detalhes = [
+        d.clientName  ? `Cliente: ${d.clientName}`   : '',
+        d.address     ? `Endereço: ${d.address}`      : '',
+        dataFmt       ? `Data: ${dataFmt}`             : '',
+        d.deliveryTime ? `Horário: ${d.deliveryTime}` : ''
+      ].filter(Boolean).join('\n');
+
+      const msg = status === 'en_route'
+        ? `Olá! Sua encomenda da Confeitaria Terezinha Doces e Salgados está em rota de entrega, até logo!\n\n${detalhes}`
+        : `Olá! Sua encomenda da Confeitaria Terezinha Doces e Salgados foi entregue, obrigado pela preferência!\n\n${detalhes}`;
+
+      const titulo        = status === 'en_route' ? '🛵 Em Rota' : '✅ Entregue';
+      const clientePhone  = (d.phone || '').replace(/\D/g, '');
+      const confeitariaPhone = '51994030038';
+
+      await this.showWAModal(titulo, 'Deseja enviar mensagem para o cliente no WhatsApp?', msg, clientePhone);
+      await this.showWAModal(titulo, 'Deseja enviar mensagem para a confeitaria no WhatsApp?', msg, confeitariaPhone);
+    }
+  },
+
+  showWAModal(titulo, pergunta, mensagem, phone) {
+    return new Promise(resolve => {
+      const prev = document.getElementById('wa-modal');
+      if (prev) prev.remove();
+
+      const phoneClean = (phone || '').replace(/\D/g, '');
+      const waUrl = phoneClean
+        ? `https://wa.me/55${phoneClean}?text=${encodeURIComponent(mensagem)}`
+        : null;
+
+      const el = document.createElement('div');
+      el.id = 'wa-modal';
+      el.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:500;padding:20px;';
+      el.innerHTML = `
+        <div style="background:#fff;border-radius:16px;padding:24px;max-width:340px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,0.2);">
+          <div style="font-size:18px;font-weight:800;color:#1A1A2E;margin-bottom:8px;">${titulo}</div>
+          <div style="font-size:15px;color:#374151;margin-bottom:20px;">${pergunta}</div>
+          ${!phoneClean ? '<p style="color:#EF4444;font-size:13px;margin-bottom:14px;">⚠️ Telefone não informado</p>' : ''}
+          <div style="display:flex;gap:10px;">
+            <button id="wa-nao" style="flex:1;padding:14px;border:2px solid #E5E7EB;border-radius:10px;background:#fff;font-size:15px;font-weight:600;cursor:pointer;color:#6B7280;">Não</button>
+            ${waUrl ? `<a id="wa-sim" href="${waUrl}" target="_blank" rel="noopener"
+              style="flex:1;padding:14px;border-radius:10px;background:#25D366;color:#fff;font-size:15px;font-weight:700;cursor:pointer;text-decoration:none;display:flex;align-items:center;justify-content:center;gap:6px;">
+              💬 Sim
+            </a>` : ''}
+          </div>
+        </div>`;
+
+      document.body.appendChild(el);
+
+      const fechar = (val) => { el.remove(); resolve(val); };
+      document.getElementById('wa-nao').addEventListener('click', () => fechar(false));
+      if (waUrl) document.getElementById('wa-sim').addEventListener('click', () => setTimeout(() => fechar(true), 200));
+      el.addEventListener('click', e => { if (e.target === el) fechar(false); });
+    });
+  },
+
+  // ─── TABELA DE VALORES ────────────────────────────────────
+  tmplTabela() {
+    const rows = Object.entries(this.cidadesValores)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([cidade, valor]) => `
+        <div class="tabela-row" id="row-${this.esc(cidade)}">
+          <input class="form-input" value="${this.esc(cidade)}" placeholder="Cidade"
+            style="flex:1" onchange="App._renameCity('${this.esc(cidade)}', this.value)">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span style="font-size:14px;color:var(--text-muted)">R$</span>
+            <input class="form-input" type="number" min="0" value="${valor}"
+              style="width:80px;text-align:right" onchange="App._setValor('${this.esc(cidade)}', this.value)">
+            <button onclick="App._removeCidade('${this.esc(cidade)}')"
+              style="background:none;border:none;cursor:pointer;font-size:20px;color:var(--error);padding:4px">✕</button>
+          </div>
+        </div>`).join('');
+
+    return `
+      <div class="topbar">
+        <button class="topbar-back" onclick="App.navigateTo('list')">←</button>
+        <h1>Valores de Entrega</h1>
+      </div>
+      <div class="main-content">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px">
+          Configure o valor de frete por cidade. Alterações são aplicadas em novas entregas.
+        </p>
+        <div id="tabela-rows" style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px">
+          ${rows}
+        </div>
+        <button class="btn btn-secondary btn-block" onclick="App._addCidade()" style="margin-bottom:12px">
+          + Adicionar Cidade
+        </button>
+        <button class="btn btn-primary btn-block" onclick="App._saveTabela()">
+          💾 Salvar Tabela
+        </button>
+      </div>
+      ${this.tmplBottomNav('tabela')}`;
+  },
+
+  async _salvarValorEntrega(id, valor) {
+    const v = parseFloat(valor) || 0;
+    if (this.currentDelivery) this.currentDelivery.deliveryValue = v;
+    try {
+      if (this.db) {
+        await this.db.collection('entregas').doc(id).update({ deliveryValue: v });
+      } else {
+        const idx = this.deliveries.findIndex(d => d.id === id);
+        if (idx >= 0) { this.deliveries[idx].deliveryValue = v; this.saveToLocal(); }
+      }
+      this.toast('Valor atualizado!', 'success');
+    } catch (e) { this.toast('Erro ao salvar valor', 'error'); }
+  },
+
+  _renameCity(oldName, newName) {
+    newName = newName.trim();
+    if (!newName || newName === oldName) return;
+    const val = this.cidadesValores[oldName];
+    delete this.cidadesValores[oldName];
+    this.cidadesValores[newName] = val;
+  },
+
+  _setValor(cidade, valor) {
+    this.cidadesValores[cidade] = Number(valor) || 0;
+  },
+
+  _removeCidade(cidade) {
+    delete this.cidadesValores[cidade];
+    this.navigateTo('tabela');
+  },
+
+  _addCidade() {
+    const nome = prompt('Nome da cidade:');
+    if (!nome || !nome.trim()) return;
+    const valor = prompt(`Valor de entrega para ${nome.trim()} (R$):`);
+    if (valor === null) return;
+    this.cidadesValores[nome.trim()] = Number(valor) || 0;
+    this.navigateTo('tabela');
+  },
+
+  async _saveTabela() {
+    this.showLoading(true);
+    try {
+      await this.saveTabelaValores();
+      this.toast('Tabela salva com sucesso!', 'success');
+    } catch (e) {
+      this.toast('Erro ao salvar tabela', 'error');
     } finally {
       this.showLoading(false);
     }
@@ -757,6 +1049,9 @@ Exemplo: {"clientName":"Rosiclei","address":"R. Liberato Susano, Vieira da Cunha
         <button class="nav-item ${active==='upload'?'active':''}" onclick="App.navigateTo('upload')">
           <span class="nav-icon">📷</span><span>Nova</span>
         </button>` : ''}
+        <button class="nav-item ${active==='tabela'?'active':''}" onclick="App.navigateTo('tabela')">
+          <span class="nav-icon">💰</span><span>Valores</span>
+        </button>
         <button class="nav-item" onclick="App.selectRole(App.role === 'owner' ? 'driver' : 'owner')">
           <span class="nav-icon">${this.role === 'owner' ? '🛵' : '👩‍🍳'}</span>
           <span>${this.role === 'owner' ? 'Entregador' : 'Confeiteira'}</span>

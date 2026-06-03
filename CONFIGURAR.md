@@ -107,7 +107,7 @@ Após acessar o link pelo celular:
 
 ---
 
-## Dúvidas e suporte
+## Dúvidas e suporte ##
 
 O app funciona no modo local (localStorage) mesmo sem Firebase. Perfeito para testar antes de configurar o banco de dados online.
 
